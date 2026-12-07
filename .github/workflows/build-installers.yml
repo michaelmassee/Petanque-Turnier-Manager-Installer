@@ -269,6 +269,8 @@ jobs:
   smoketest-windows:
     needs: build-windows
     runs-on: windows-latest
+    # Gesamtlaufzeit des Jobs begrenzen; Wartezeit in der Runner-Queue zählt nicht mit.
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -292,6 +294,8 @@ jobs:
   smoketest-linux:
     needs: build-linux
     runs-on: ubuntu-latest
+    # Gesamtlaufzeit des Jobs begrenzen; Wartezeit in der Runner-Queue zählt nicht mit.
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v8
         with:
