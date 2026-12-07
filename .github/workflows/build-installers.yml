@@ -320,6 +320,9 @@ jobs:
           - runner: macos-latest
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    # Gesamtlaufzeit des Jobs begrenzen (Download + Mount + Smoketest + Aushängen).
+    # Wartezeit in der Runner-Queue zählt nicht mit.
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v8
         with:
