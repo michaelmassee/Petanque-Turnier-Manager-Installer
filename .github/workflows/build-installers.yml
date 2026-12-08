@@ -361,10 +361,26 @@ jobs:
   release:
     needs: [build-linux, build-windows, build-macos, smoketest-linux, smoketest-windows, smoketest-macos]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    # Alle Builds und die Linux-/Windows-Smoketests müssen erfolgreich sein. Beim macOS-Smoketest genügt „nicht
+    # fehlgeschlagen“: GitHub vergibt macOS-arm64-Runner zeitweise gar nicht („not acquired … capacity constraints“),
+    # der Job endet dann als cancelled. Ein echter Fehlschlag (Absturz, Exit-Code, Zeitlimit im Testschritt) ist
+    # failure und blockiert das Release weiterhin.
+    if: >-
+      always()
+      && startsWith(github.ref, 'refs/tags/')
+      && needs.build-linux.result == 'success'
+      && needs.build-windows.result == 'success'
+      && needs.build-macos.result == 'success'
+      && needs.smoketest-linux.result == 'success'
+      && needs.smoketest-windows.result == 'success'
+      && (needs.smoketest-macos.result == 'success' || needs.smoketest-macos.result == 'cancelled')
     permissions:
       contents: write
     steps:
+      - name: macOS-Smoketest ohne Runner melden
+        if: needs.smoketest-macos.result == 'cancelled'
+        run: echo "::warning::macOS-Smoketest wurde abgebrochen (vermutlich kein macOS-arm64-Runner verfügbar) – DMG ungetestet veröffentlicht."
+
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -397,6 +413,9 @@ jobs:
 
           > **macOS 11 (Big Sur) ou plus récent requis.** macOS 10.15 (Catalina) et antérieurs ne sont **pas** pris en charge (runtime Java 25). DMG Intel pour Mac Intel, DMG arm64 pour Apple Silicon.
           NOTES
+          if [ "${{ needs.smoketest-macos.result }}" = "cancelled" ]; then
+            printf '\n> ⚠️ Der automatische macOS-Smoketest konnte mangels GitHub-Runner nicht laufen; die DMGs sind gebaut, aber nicht automatisch getestet.\n' >> release-notes.md
+          fi
 
       - uses: softprops/action-gh-release@v3
         with:
