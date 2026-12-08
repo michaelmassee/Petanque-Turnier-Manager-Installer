@@ -1,0 +1,41 @@
+name: Installer veröffentlichen
+description: >-
+  Hängt die Installer einer Plattform an das Release dieses Repos und an das Release des Hauptprojekts.
+  Idempotent (--clobber): Ein neu gestarteter Job liefert seine Plattform einfach nach.
+
+inputs:
+  artefakt:
+    description: Name des Build-Artefakts (z. B. installer-linux)
+    required: true
+  github-token:
+    description: Token mit contents:write für dieses Repo
+    required: true
+  hauptprojekt-token:
+    description: Token mit Schreibrecht auf michaelmassee/Petanque-Turnier-Manager
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artefakt }}
+        path: veroeffentlichen
+
+    - name: An Installer-Release hängen
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber veroeffentlichen/*
+
+    - name: An Hauptprojekt-Release hängen
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.hauptprojekt-token }}
+      run: |
+        REPO="michaelmassee/Petanque-Turnier-Manager"
+        if gh release view "$GITHUB_REF_NAME" --repo "$REPO" > /dev/null 2>&1; then
+          gh release upload "$GITHUB_REF_NAME" --repo "$REPO" --clobber veroeffentlichen/*
+        else
+          echo "::warning::Kein Release '$GITHUB_REF_NAME' in $REPO – Installer dort nicht angehängt."
+        fi

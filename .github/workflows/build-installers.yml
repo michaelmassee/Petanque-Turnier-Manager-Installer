@@ -216,61 +216,6 @@ jobs:
           path: build/distributions/PetanqueTurnierManager-Installer-*-windows.exe
           if-no-files-found: error
 
-  # ── macOS ─────────────────────────────────────────────────────────────────
-  build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            arch: intel
-          - runner: macos-latest
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    # Gesamtlaufzeit des Jobs begrenzen (üblich: 1–3 min); Wartezeit in der Runner-Queue zählt nicht mit.
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/checkout@v6
-        with:
-          repository: michaelmassee/Petanque-Turnier-Manager
-          path: Petanque-Turnier-Manager
-          token: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
-
-      - name: Download OXT from main project release
-        run: |
-          VERSION="${{ github.event.inputs.oxt_version }}"
-          [ -z "$VERSION" ] && VERSION="${GITHUB_REF_NAME#v}"
-          TAG="v${VERSION}"
-          mkdir -p Petanque-Turnier-Manager/build/distributions
-          curl -fL --retry 5 --retry-delay 10 \
-            "https://github.com/michaelmassee/Petanque-Turnier-Manager/releases/download/${TAG}/PetanqueTurnierManager-${VERSION}.oxt" \
-            -o "Petanque-Turnier-Manager/build/distributions/PetanqueTurnierManager-${VERSION}.oxt"
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - uses: gradle/actions/setup-gradle@v6
-
-      - name: Build dmg
-        run: ./gradlew buildInstaller -PinstallerType=dmg -PhauptprojektDir=Petanque-Turnier-Manager
-
-      - name: Rename dmg with architecture
-        run: |
-          VERSION="${{ github.event.inputs.oxt_version }}"
-          [ -z "$VERSION" ] && VERSION="${GITHUB_REF_NAME#v}"
-          DMG=$(ls build/distributions/*.dmg | head -1)
-          mv "$DMG" "build/distributions/PetanqueTurnierManager-Installer-${VERSION}-macos-${{ matrix.arch }}.dmg"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: installer-macos-${{ matrix.arch }}
-          path: build/distributions/PetanqueTurnierManager-Installer-*-macos-${{ matrix.arch }}.dmg
-          if-no-files-found: error
-
   # ── Windows Smoketest ────────────────────────────────────────────────────
   smoketest-windows:
     needs: build-windows
@@ -318,75 +263,19 @@ jobs:
           chmod +x "$APPIMAGE"
           xvfb-run -a "$APPIMAGE" --smoketest
 
-  # ── macOS Smoketest ───────────────────────────────────────────────────────
-  smoketest-macos:
-    needs: build-macos
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            arch: intel
-          - runner: macos-latest
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    # Gesamtlaufzeit des Jobs begrenzen (Download + Mount + Smoketest + Aushängen).
-    # Wartezeit in der Runner-Queue zählt nicht mit.
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: installer-macos-${{ matrix.arch }}
-          path: dmg-artifact
+  # ── Veröffentlichung ──────────────────────────────────────────────────────
+  # Jede Plattform wird veröffentlicht, sobald ihr eigener Build und Smoketest erfolgreich sind – unabhängig von
+  # den anderen. Bleibt eine Plattform hängen (z. B. kein macOS-arm64-Runner), erscheinen die übrigen trotzdem;
+  # ein späterer Neustart des hängenden Jobs liefert nach (Upload mit --clobber).
 
-      - name: Mount DMG
-        run: |
-          DMG=$(ls dmg-artifact/*.dmg | head -1)
-          echo "Mounte: $DMG"
-          hdiutil attach "$DMG" -mountpoint /tmp/ptm-dmg -nobrowse -quiet
-
-      - name: Smoketest ausführen
-        timeout-minutes: 10
-        run: |
-          APP=$(ls -d /tmp/ptm-dmg/*.app | head -1)
-          APP_NAME=$(basename "$APP" .app)
-          echo "Gefundene App: $APP"
-          "$APP/Contents/MacOS/$APP_NAME" --smoketest
-
-      - name: DMG aushaengen
-        if: always()
-        run: hdiutil detach /tmp/ptm-dmg -quiet || true
-
-  # ── Release ───────────────────────────────────────────────────────────────
-  release:
-    needs: [build-linux, build-windows, build-macos, smoketest-linux, smoketest-windows, smoketest-macos]
+  release-anlegen:
     runs-on: ubuntu-latest
-    # Alle Builds und die Linux-/Windows-Smoketests müssen erfolgreich sein. Beim macOS-Smoketest genügt „nicht
-    # fehlgeschlagen“: GitHub vergibt macOS-arm64-Runner zeitweise gar nicht („not acquired … capacity constraints“),
-    # der Job endet dann als cancelled. Ein echter Fehlschlag (Absturz, Exit-Code, Zeitlimit im Testschritt) ist
-    # failure und blockiert das Release weiterhin.
-    if: >-
-      always()
-      && startsWith(github.ref, 'refs/tags/')
-      && needs.build-linux.result == 'success'
-      && needs.build-windows.result == 'success'
-      && needs.build-macos.result == 'success'
-      && needs.smoketest-linux.result == 'success'
-      && needs.smoketest-windows.result == 'success'
-      && (needs.smoketest-macos.result == 'success' || needs.smoketest-macos.result == 'cancelled')
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: macOS-Smoketest ohne Runner melden
-        if: needs.smoketest-macos.result == 'cancelled'
-        run: echo "::warning::macOS-Smoketest wurde abgebrochen (vermutlich kein macOS-arm64-Runner verfügbar) – DMG ungetestet veröffentlicht."
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-          merge-multiple: false
-
       - name: Release-Notes vorbereiten (DE/EN aus Hauptprojekt + Systemvoraussetzungen)
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
         run: |
@@ -413,27 +302,21 @@ jobs:
 
           > **macOS 11 (Big Sur) ou plus récent requis.** macOS 10.15 (Catalina) et antérieurs ne sont **pas** pris en charge (runtime Java 25). DMG Intel pour Mac Intel, DMG arm64 pour Apple Silicon.
           NOTES
-          if [ "${{ needs.smoketest-macos.result }}" = "cancelled" ]; then
-            printf '\n> ⚠️ Der automatische macOS-Smoketest konnte mangels GitHub-Runner nicht laufen; die DMGs sind gebaut, aber nicht automatisch getestet.\n' >> release-notes.md
-          fi
 
-      - uses: softprops/action-gh-release@v3
-        with:
-          files: artifacts/**/*
-          body_path: release-notes.md
-
-      - name: Upload installers to main project release
+      - name: Release in diesem Repo anlegen (falls noch nicht vorhanden)
+        if: startsWith(github.ref, 'refs/tags/')
         env:
-          GH_TOKEN: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          REPO="michaelmassee/Petanque-Turnier-Manager"
-          # Nur hochladen wenn passendes Release im Hauptprojekt existiert
-          gh release view "$TAG" --repo "$REPO" 2>/dev/null \
-            && gh release upload "$TAG" --repo "$REPO" --clobber artifacts/**/* \
-            || echo "Kein Release '$TAG' in $REPO – übersprungen"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG existiert bereits."
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file release-notes.md
+          fi
 
       - name: Update-Feed (update.xml) am Hauptprojekt-Release prüfen
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
         run: |
@@ -443,3 +326,56 @@ jobs:
           if ! gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'update.xml'; then
             echo "::warning::update.xml fehlt am Release $TAG in $REPO – die LO-Update-Suche meldet sonst einen Fehler. Nachholen: gh release upload $TAG build/distributions/update.xml --repo $REPO"
           fi
+
+  veroeffentlichen-linux:
+    needs: [release-anlegen, build-linux, smoketest-linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/veroeffentlichen
+        with:
+          artefakt: installer-linux
+          github-token: ${{ github.token }}
+          hauptprojekt-token: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
+
+  veroeffentlichen-windows:
+    needs: [release-anlegen, build-windows, smoketest-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/veroeffentlichen
+        with:
+          artefakt: installer-windows
+          github-token: ${{ github.token }}
+          hauptprojekt-token: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
+
+  # ── macOS (je Architektur ein eigener Ablauf aus Build, Smoketest und Veröffentlichung) ──
+  macos-intel:
+    needs: release-anlegen
+    permissions:
+      contents: write
+    uses: ./.github/workflows/macos-installer.yml
+    with:
+      runner: macos-15-intel
+      arch: intel
+    secrets:
+      PTM_MAIN_REPO_TOKEN: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
+
+  macos-arm64:
+    needs: release-anlegen
+    permissions:
+      contents: write
+    uses: ./.github/workflows/macos-installer.yml
+    with:
+      runner: macos-latest
+      arch: arm64
+    secrets:
+      PTM_MAIN_REPO_TOKEN: ${{ secrets.PTM_MAIN_REPO_TOKEN }}
